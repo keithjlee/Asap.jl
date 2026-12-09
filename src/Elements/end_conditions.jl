@@ -87,8 +87,11 @@ function EndConditions(e1::EndSprings{T1}, e2::EndSprings{T2}) where {T1,T2}
         EndSprings(T(e2.kx), T(e2.kt), T(e2.ky), T(e2.kz)))
 end
 
-function EndConditions(release::Symbol; T::Type{<:Real}=Float64)
-    @assert haskey(RELEASES, release) "unknown release :$release — choose from $(sort!(collect(keys(RELEASES))))"
+EndConditions(release::Symbol; T::Type{<:Real}=Float64) = EndConditions(release, T)
+
+function EndConditions(release::Symbol, ::Type{T}) where {T<:Real}
+    haskey(RELEASES, release) || throw(AssertionError(
+        "unknown release :" * String(release) * " — choose from " * _RELEASE_CHOICES))
     e1, e2 = RELEASES[release]
     make = e -> EndSprings(T(e[1]), T(e[2]), T(e[3]), T(e[4]))
     return EndConditions(make(e1), make(e2))
@@ -117,6 +120,10 @@ const RELEASES = Dict{Symbol,NTuple{2,NTuple{4,Float64}}}(
     :freefree => ((Inf, 0.0, 0.0, 0.0), (Inf, 0.0, 0.0, 0.0)),
     :joist => ((Inf, Inf, 0.0, 0.0), (Inf, Inf, 0.0, 0.0)),
 )
+
+# the choices as the unknown-release message lists them (built once, so the
+# error path prints no collection at run time)
+const _RELEASE_CHOICES = string(sort!(collect(keys(RELEASES))))
 
 """
     release_symbol(ends::EndConditions) -> Union{Symbol, Nothing}

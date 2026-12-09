@@ -1,0 +1,92 @@
+#=
+Closed-set element dispatch for the in-place analysis path.
+
+`model.elements` is a `Vector{AbstractElement{T}}`, so every per-element call
+on it is a run-time dispatch. Asap's own element types are a small, fixed set:
+`_esplit` checks an element against each of them in turn (a chain of `isa`
+tests on concrete types, which the compiler resolves statically) and calls
+`f` on the concretely typed element. This keeps the per-element work type
+stable (faster `process!`, no boxing) and makes the path compilable by
+`juliac --trim` (no dynamic dispatch left on it).
+
+Element types defined outside Asap still work: they reach the generic
+fallback, a normal dynamic call. A trimmed program cannot contain that call,
+so the fallback is switched off at compile time by the package preference
+`dynamic_elements = false` (set in the app's `LocalPreferences.toml`; see
+`set_dynamic_elements!`). With it off, an element outside the set throws.
+=#
+
+"""
+    DYNAMIC_ELEMENTS::Bool
+
+Compile-time package preference `dynamic_elements` (default `true`). When
+`true`, element types outside Asap's own set ([`known_element_types`](@ref))
+are analysed through a generic (dynamically dispatched) path. Set it to
+`false` only for programs compiled with `juliac --trim`, which cannot contain
+dynamic dispatch: elements outside the set then throw an `ArgumentError`.
+Change it with [`set_dynamic_elements!`](@ref) (takes effect after a restart).
+"""
+const DYNAMIC_ELEMENTS = @load_preference("dynamic_elements", true)::Bool
+
+"""
+    set_dynamic_elements!(on::Bool)
+
+Write the `dynamic_elements` preference to the active project's
+`LocalPreferences.toml` (see [`DYNAMIC_ELEMENTS`](@ref)). Restart Julia for it
+to take effect. `false` is meant for `juliac --trim` builds only.
+"""
+function set_dynamic_elements!(on::Bool)
+    @set_preferences!("dynamic_elements" => on)
+    @info "Asap: dynamic_elements = $on; restart Julia for it to take effect"
+    return on
+end
+
+"""
+    known_element_types(T) -> Tuple
+
+Asap's own concrete element types for number type `T`, in the order
+`string(E)` sorts them (the order `process!` has always grouped elements in,
+which fixes the assembly order and so the bits of every result).
+"""
+known_element_types(::Type{T}) where {T} = (
+    FrameElement{T,RigiditySection{T}}, FrameElement{T,Section{T}},
+    LinkElement{T},
+    ShellElement{T,3,ShellRigiditySection{T}}, ShellElement{T,3,ShellSection{T}},
+    ShellElement{T,4,ShellRigiditySection{T}}, ShellElement{T,4,ShellSection{T}},
+    TrussElement{T,RigiditySection{T}}, TrussElement{T,Section{T}},
+    VariableElement{T})
+
+# `f(el, args...)` with `el` concretely typed: an `isa` chain over the known
+# types `ts`, then the generic fallback (or, with dynamic elements off, an
+# error). `f` must be a function, not a closure that captures a variable the
+# caller reassigns (that boxes it); pass such values through `args`.
+@inline _esplit(f::F, el, ts::Tuple, args::Vararg{Any,N}) where {F,N} =
+    el isa first(ts) ? f(el::first(ts), args...) : _esplit(f, el, Base.tail(ts), args...)
+@inline _esplit(f::F, el, ::Tuple{}, args::Vararg{Any,N}) where {F,N} =
+    DYNAMIC_ELEMENTS ? f(el, args...) : _closed_set_error()
+
+# 1-based position of el's type in ts, or 0 when it is not one of them
+@inline _known_index(el, ts::Tuple, k::Int = 1) =
+    el isa first(ts) ? k : _known_index(el, Base.tail(ts), k + 1)
+@inline _known_index(el, ::Tuple{}, k::Int = 1) = 0
+
+# (no type name in the message: naming an abstractly typed value is a dynamic
+# call, which is what a trimmed build cannot make)
+@noinline _closed_set_error() = throw(ArgumentError(
+    "an element is not one of Asap's own element types, and this build " *
+    "has the dynamic_elements preference off (a trimmed program cannot analyse other types)"))
+
+"""
+    foreach_element(f, elements, args...)
+
+Call `f(el, args...)` for each element with `el` concretely typed (closed-set
+dispatch, see [`known_element_types`](@ref)). Returns `nothing`.
+"""
+function foreach_element(f::F, elements::AbstractVector{<:AbstractElement{T}},
+    args::Vararg{Any,N}) where {F,T,N}
+    ts = known_element_types(T)
+    for el in elements
+        _esplit(f, el, ts, args...)
+    end
+    return nothing
+end

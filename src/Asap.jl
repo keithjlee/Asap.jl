@@ -13,6 +13,7 @@ engines traverse natively (see `ext/AsapChainRulesExt.jl`).
 module Asap
 
 using LinearAlgebra, SparseArrays, StaticArrays
+using Preferences: @load_preference, @set_preferences!
 
 # solve/solve! extend the CommonSolve verbs, so loading other CommonSolve
 # consumers (LinearSolve, the SciML stack) NEVER shadows Asap's API — both
@@ -80,6 +81,7 @@ export Model, node_positions, connectivity, volume
 export RigidDiaphragm
 
 # ── analysis ────────────────────────────────────────────────────────────────
+include("Analysis/closed_set.jl")   # closed-set element dispatch (trim-safe in-place path)
 include("Analysis/dofs.jl")
 include("Analysis/constraints.jl")   # ConstraintMap is a field type of AnalysisCache
 include("Analysis/symbolic.jl")

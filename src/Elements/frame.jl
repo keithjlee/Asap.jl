@@ -61,7 +61,7 @@ end
 
 FrameElement(nodeStart::Node{T}, nodeEnd::Node{T}, section::AbstractSection{T},
     id::Symbol=:element; release::Symbol=:fixedfixed, rollangle::Real=pi / 2) where {T} =
-    FrameElement(nodeStart, nodeEnd, section, EndConditions(release; T=T), id; rollangle=rollangle)
+    FrameElement(nodeStart, nodeEnd, section, EndConditions(release, T), id; rollangle=rollangle)
 
 nodes(el::FrameElement) = (el.nodeStart, el.nodeEnd)
 

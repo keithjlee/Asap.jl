@@ -18,8 +18,9 @@ only *topology* changes require re-processing.
 function assemble_K!(cache::AnalysisCache{T}, model::Model{T}) where {T}
     nz = nonzeros(cache.K)
     fill!(nz, zero(T))
+    ts = known_element_types(T)
     for g in cache.groups
-        _assemble_group!(nz, g)               # function barrier: concrete E
+        _gsplit(_assemble_group!, g, ts, nz)  # concrete E (closed-set dispatch)
     end
     @inbounds for (pos, si, i) in cache.spring_entries   # values read FRESH
         nz[pos] += T(model.springs[si].stiffness[i])
@@ -42,7 +43,7 @@ function _refresh_spring_nzvec!(cache::AnalysisCache{T}, model::Model{T}) where 
     return cache.spring_nzvec
 end
 
-function _assemble_group!(nz::Vector{T}, g::ElementGroup{E}) where {T,E}
+function _assemble_group!(g::ElementGroup{E}, nz::Vector{T}) where {T,E}
     @inbounds for (e, el) in enumerate(g.elements)
         Ke = element_stiffness(el)
         slots = g.slots[e]

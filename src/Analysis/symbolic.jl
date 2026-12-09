@@ -34,6 +34,14 @@ struct ElementGroup{E<:AbstractElement}
     quadedge::Matrix{Bool}           # shells: edge takes the quad drilling lumping (α = 1), N × nel; 0 × nel otherwise
 end
 
+# `f(g, args...)` with the group `g` concretely typed (closed-set dispatch over
+# `ElementGroup{E}` for E in `ts`, the generic fallback after; see closed_set.jl)
+@inline _gsplit(f::F, g::ElementGroup, ts::Tuple, args::Vararg{Any,N}) where {F,N} =
+    g isa ElementGroup{first(ts)} ? f(g::ElementGroup{first(ts)}, args...) :
+    _gsplit(f, g, Base.tail(ts), args...)
+@inline _gsplit(f::F, g::ElementGroup, ::Tuple{}, args::Vararg{Any,N}) where {F,N} =
+    DYNAMIC_ELEMENTS ? f(g, args...) : _closed_set_error()
+
 """
     FEFTable{T}
 
@@ -159,35 +167,31 @@ function build_cache(model::Model{T}) where {T}
     g2f = part.global_to_free
     nfree = length(part.free)
 
-    # group elements by concrete type
-    bytype = Dict{DataType,Vector{Int}}()
+    # group elements by concrete type: Asap's own types into a fixed tuple
+    # (closed-set dispatch, see closed_set.jl), any other type dynamically
+    ts = known_element_types(T)
+    known_idxs = map(_ -> Int[], ts)
+    other = Dict{DataType,Vector{Int}}()
     for (i, el) in enumerate(model.elements)
-        push!(get!(bytype, typeof(el), Int[]), i)
+        k = _known_index(el, ts)
+        if k > 0
+            push!(known_idxs[k], i)
+        elseif DYNAMIC_ELEMENTS
+            push!(get!(other, typeof(el), Int[]), i)
+        else
+            _closed_set_error()
+        end
     end
 
     # collect the pattern: every free×free active-slot pair of every element
     I_ = Int[]
     J_ = Int[]
-    protogroups = Vector{Tuple{DataType,Vector{Int},Vector{Vector{Int}},Vector{Vector{Int}}}}()
-    for (E, idxs) in sort!(collect(bytype); by=p -> string(p.first))
-        slots_all = Vector{Vector{Int}}()
-        gdofs_all = Vector{Vector{Int}}()
-        for i in idxs
-            el = model.elements[i]
-            slots = _active_slots(el)
-            g = element_global_dofs(el)[slots]
-            push!(slots_all, slots)
-            push!(gdofs_all, g)
-            for a in eachindex(g), b in eachindex(g)
-                fa = g2f[g[a]]
-                fb = g2f[g[b]]
-                if fa > 0 && fb > 0
-                    push!(I_, fa)
-                    push!(J_, fb)
-                end
-            end
+    known_protos = map((E, idxs) -> _group_pattern!(I_, J_, E, model, idxs, g2f), ts, known_idxs)
+    other_protos = Tuple{DataType,Vector{Int},Vector{Vector{Int}},Vector{Vector{Int}}}[]
+    if DYNAMIC_ELEMENTS
+        for (E, idxs) in other
+            push!(other_protos, (E, idxs, _group_pattern!(I_, J_, E, model, idxs, g2f)...))
         end
-        push!(protogroups, (E, idxs, slots_all, gdofs_all))
     end
     for sp in model.springs
         s = node_dof_start(sp.node)
@@ -207,32 +211,17 @@ function build_cache(model::Model{T}) where {T}
     # `all_inz` hack, now a first-class product of symbolic assembly)
     nzpos = _nz_position_lookup(K)
     groups = ElementGroup[]
-    for (E, idxs, slots_all, gdofs_all) in protogroups
-        nzmaps = Vector{Vector{Int}}()
-        for g in gdofs_all
-            n = length(g)
-            m = Vector{Int}(undef, n * n)
-            p = 0
-            for b in 1:n, a in 1:n           # column-major over (a, b)
-                p += 1
-                fa = g2f[g[a]]
-                fb = g2f[g[b]]
-                m[p] = (fa > 0 && fb > 0) ? nzpos(fa, fb) : 0
-            end
-            push!(nzmaps, m)
+    map(ts, known_idxs, known_protos) do E, idxs, proto
+        isempty(idxs) || push!(groups, _element_group(E, model, idxs, proto[1], proto[2], g2f, nzpos))
+        nothing
+    end
+    if DYNAMIC_ELEMENTS && !isempty(other_protos)
+        for (E, idxs, slots_all, gdofs_all) in other_protos
+            push!(groups, _element_group(E, model, idxs, slots_all, gdofs_all, g2f, nzpos))
         end
-        els = Vector{E}([model.elements[i] for i in idxs])
-        inodes = _node_index_matrix(els)
-        i1 = inodes[1, :]
-        i2 = inodes[end, :]
-        rollangles = [el isa FrameElement || el isa VariableElement ? Float64(el.rollangle) : 0.0 for el in els]
-        endss = Any[el isa FrameElement || el isa VariableElement ? el.ends :
-                    EndConditions(:fixedfixed) for el in els]
-        ne = Base.length(els)
-        Cinc = sparse([1:ne; 1:ne], [i1; i2], [fill(-1.0, ne); fill(1.0, ne)],
-            ne, Base.length(model.nodes))
-        quadedge = E <: ShellElement ? reduce(hcat, [collect(el.drilling .== 1.0) for el in els]) : zeros(Bool, 0, ne)
-        push!(groups, ElementGroup{E}(els, idxs, slots_all, gdofs_all, nzmaps, i1, i2, inodes, rollangles, endss, Cinc, quadedge))
+        # groups in the order of their type names, as always (it fixes the
+        # assembly order); the known types are already listed in that order
+        sort!(groups; by=g -> string(eltype(g.elements)))
     end
 
     spring_entries = Tuple{Int,Int,Int}[]
@@ -270,11 +259,76 @@ function build_cache(model::Model{T}) where {T}
     free_embed = sparse(part.free, collect(1:length(part.free)),
         ones(T, length(part.free)), part.n_global, length(part.free))
 
+    q_local = Vector{Vector{Vector{T}}}(undef, length(model.elements))
+    for (i, el) in enumerate(model.elements)
+        q_local[i] = _esplit(_zero_q_local, el, ts, T)::Vector{Vector{T}}
+    end
+
     return AnalysisCache{T}(part, groups, K, spring_entries,
         zeros(T, part.n_global), zeros(T, part.n_global),
-        [[zeros(T, 6 * length(nodes(el))) for _ in 1:n_segments(el)] for el in model.elements], nothing,
+        q_local, nothing,
         scatter, spring_nzvec, free_embed, FEFTable{T}(part.n_global),
         build_constraint(model, part, K))
+end
+
+# per segment, a zero local fixed-end-force vector (6 entries per node)
+_zero_q_local(el::AbstractElement, ::Type{T}) where {T} =
+    [zeros(T, 6 * length(nodes(el))) for _ in 1:n_segments(el)]
+
+# symbolic pass 1 for the elements `idxs` (all of type E): their active slots
+# and global DOFs, and their free×free slot pairs appended to (I_, J_)
+function _group_pattern!(I_::Vector{Int}, J_::Vector{Int}, ::Type{E}, model::Model,
+    idxs::Vector{Int}, g2f::Vector{Int}) where {E}
+    slots_all = Vector{Vector{Int}}()
+    gdofs_all = Vector{Vector{Int}}()
+    for i in idxs
+        el = model.elements[i]::E
+        slots = _active_slots(el)
+        g = element_global_dofs(el)[slots]
+        push!(slots_all, slots)
+        push!(gdofs_all, g)
+        for a in eachindex(g), b in eachindex(g)
+            fa = g2f[g[a]]
+            fb = g2f[g[b]]
+            if fa > 0 && fb > 0
+                push!(I_, fa)
+                push!(J_, fb)
+            end
+        end
+    end
+    return slots_all, gdofs_all
+end
+
+# symbolic pass 2: the ElementGroup of the elements `idxs` (all of type E),
+# with their nzval maps into the frozen pattern and the pure-path mirrors
+function _element_group(::Type{E}, model::Model, idxs::Vector{Int},
+    slots_all::Vector{Vector{Int}}, gdofs_all::Vector{Vector{Int}},
+    g2f::Vector{Int}, nzpos::F) where {E,F}
+    nzmaps = Vector{Vector{Int}}()
+    for g in gdofs_all
+        n = length(g)
+        m = Vector{Int}(undef, n * n)
+        p = 0
+        for b in 1:n, a in 1:n           # column-major over (a, b)
+            p += 1
+            fa = g2f[g[a]]
+            fb = g2f[g[b]]
+            m[p] = (fa > 0 && fb > 0) ? nzpos(fa, fb) : 0
+        end
+        push!(nzmaps, m)
+    end
+    els = Vector{E}([model.elements[i]::E for i in idxs])
+    inodes = _node_index_matrix(els)
+    i1 = inodes[1, :]
+    i2 = inodes[end, :]
+    rollangles = [el isa FrameElement || el isa VariableElement ? Float64(el.rollangle) : 0.0 for el in els]
+    endss = Any[el isa FrameElement || el isa VariableElement ? el.ends :
+                EndConditions(:fixedfixed) for el in els]
+    ne = Base.length(els)
+    Cinc = sparse([1:ne; 1:ne], [i1; i2], [fill(-1.0, ne); fill(1.0, ne)],
+        ne, Base.length(model.nodes))
+    quadedge = E <: ShellElement ? reduce(hcat, [collect(el.drilling .== 1.0) for el in els]) : zeros(Bool, 0, ne)
+    return ElementGroup{E}(els, idxs, slots_all, gdofs_all, nzmaps, i1, i2, inodes, rollangles, endss, Cinc, quadedge)
 end
 
 # N × nel node-index matrix of a concretely-typed element vector (every

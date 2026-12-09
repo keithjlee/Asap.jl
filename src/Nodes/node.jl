@@ -72,7 +72,8 @@ Node(position::AbstractVector{T}, fixity::AbstractVector{Bool}, id::Symbol=:node
     Node{float(T)}(position, fixity, id)
 
 function Node(position::AbstractVector{<:Real}, fixity::Symbol, id::Symbol=:node)
-    @assert haskey(FIXITIES, fixity) "unknown fixity :$fixity — choose from $(sort!(collect(keys(FIXITIES))))"
+    haskey(FIXITIES, fixity) || throw(AssertionError(
+        "unknown fixity :" * String(fixity) * " — choose from " * _FIXITY_CHOICES))
     return Node(position, FIXITIES[fixity], id)
 end
 
@@ -98,6 +99,10 @@ const FIXITIES = Dict{Symbol,SVector{6,Bool}}(
     :zfree => SVector(false, false, true, false, false, false),
 )
 
+# the choices as the unknown-fixity message lists them (built once, so the
+# error path prints no collection at run time)
+const _FIXITY_CHOICES = string(sort!(collect(keys(FIXITIES))))
+
 """
     fixnode!(node::Node, fixity::Symbol)
     fixnode!(node::Node, fixity::AbstractVector{Bool})
@@ -108,7 +113,8 @@ explicit 6-vector over `(Tx, Ty, Tz, Rx, Ry, Rz)`, `true` = free (the
 convention of the `Node` constructor), e.g. a wall held out of plane.
 """
 function fixnode!(node::Node, fixity::Symbol)
-    @assert haskey(FIXITIES, fixity) "unknown fixity :$fixity — choose from $(sort!(collect(keys(FIXITIES))))"
+    haskey(FIXITIES, fixity) || throw(AssertionError(
+        "unknown fixity :" * String(fixity) * " — choose from " * _FIXITY_CHOICES))
     node.fixity = FIXITIES[fixity]
     return node
 end

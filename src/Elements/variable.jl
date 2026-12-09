@@ -61,7 +61,7 @@ mutable struct VariableElement{T} <: AbstractLineElement{T}
         @assert length(breaks) == length(sections) - 1 "need one interior break per segment boundary"
         @assert issorted(breaks) && first(breaks) > 0 && last(breaks) < 1 "breaks must be strictly increasing in (0, 1)"
         return new{T}(nodeStart, nodeEnd, collect(AbstractSection{T}, sections),
-            Vector{T}(breaks), EndConditions(release; T=T), T(rollangle), id, 0, 0)
+            Vector{T}(breaks), EndConditions(release, T), T(rollangle), id, 0, 0)
     end
 end
 
