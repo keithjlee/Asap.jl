@@ -31,4 +31,23 @@ displacement(pm.results, p2)
 
 Repeated solves reuse the factorization's symbolic analysis (numeric-only refactorization on the frozen sparsity pattern) on every backend, including the default. Two notes: unpreconditioned iterative solvers want reasonably conditioned systems — supply a preconditioner for large/stiff models; and on the differentiable path, iterative solvers make gradients inexact adjoints (accuracy follows the solve tolerance) while direct factorizations stay exact.
 
+## Built-in banded solver
+
+[`BandedSolver`](@ref) is a second built-in backend, written in plain Julia, with no C library behind it. It reorders the free DOFs to a narrow band (reverse Cuthill–McKee), then factors the band as LDLᵀ without pivoting, the same factorization CHOLMOD falls back to when K is not positive definite:
+
+```@example solvers
+solve!(model; solver = BandedSolver())
+model.cache.factorization.solver
+```
+
+Its cost grows with the square of the band's width, so it suits beams, frames and other models whose DOFs order into a narrow band; for large two- and three-dimensional meshes CHOLMOD stays faster. It is also the backend for programs compiled with `juliac --trim=safe`, which cannot contain CHOLMOD. Such a program sets two package preferences in its `LocalPreferences.toml`:
+
+```toml
+[Asap]
+dynamic_types = false      # no dynamic dispatch over element, load or solver types
+default_solver = "banded"  # every solve that names no solver uses BandedSolver
+```
+
+`Asap.set_default_solver!("banded")` writes the second one for the active project (restart Julia for it to take effect).
+
 (`solve!`/`solve` extend the CommonSolve verbs, so loading LinearSolve or other SciML packages never shadows Asap's API.)

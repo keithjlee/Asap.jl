@@ -44,6 +44,39 @@ function set_dynamic_types!(on::Bool)
 end
 
 """
+    DEFAULT_SOLVER::String
+
+Compile-time package preference `default_solver`: the solver-seam backend
+used when a solve names none (`solver = nothing`). `"cholmod"` (the default)
+is SuiteSparse's sparse Cholesky, with LDLᵀ when K is not positive definite;
+`"banded"` is [`BandedSolver`](@ref), in plain Julia, which a program
+compiled with `juliac --trim=safe` needs (it cannot contain CHOLMOD).
+Change it with [`set_default_solver!`](@ref) (takes effect after a restart).
+"""
+const DEFAULT_SOLVER = @load_preference("default_solver", "cholmod")::String
+DEFAULT_SOLVER in ("cholmod", "banded") || error(
+    "Asap: the default_solver preference must be \"cholmod\" or \"banded\", not \"$DEFAULT_SOLVER\"")
+const BANDED_DEFAULT = DEFAULT_SOLVER == "banded"
+
+"""
+    set_default_solver!(name::String)
+
+Write the `default_solver` preference (`"cholmod"` or `"banded"`, see
+[`DEFAULT_SOLVER`](@ref)) to the active project's `LocalPreferences.toml`.
+Restart Julia for it to take effect.
+"""
+function set_default_solver!(name::String)
+    name in ("cholmod", "banded") || throw(ArgumentError("default_solver must be \"cholmod\" or \"banded\""))
+    @set_preferences!("default_solver" => name)
+    @info "Asap: default_solver = $name; restart Julia for it to take effect"
+    return name
+end
+
+@noinline _solver_set_error() = throw(ArgumentError(
+    "the factorization was made by a solver backend other than Asap's own, and this " *
+    "build has the dynamic_types preference off (a trimmed program cannot call other backends)"))
+
+"""
     known_element_types(T) -> Tuple
 
 Asap's own concrete element types for number type `T`, in the order

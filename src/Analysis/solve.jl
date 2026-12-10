@@ -28,8 +28,9 @@ function process!(model::Model{T}) where {T}
         offset += _esplit(_index_element!, el, ts, i, offset)::Int
     end
     _drilling_lumping!(model.elements)        # triangles beside quadrilaterals
-    model.cache = build_cache(model)
-    cm = model.cache.constraint
+    cache = build_cache(model)
+    model.cache = cache
+    cm = cache.constraint
     cm === nothing || _refresh_constraint!(cm, model)
     return model
 end
@@ -119,7 +120,8 @@ factorization's symbolic analysis (numeric-only refactorization). Pass
 `reprocess = true` after topology changes.
 
 `solver` selects the linear-solver backend. The default (`nothing`) is the
-built-in CHOLMOD path and needs no extra packages. With LinearSolve.jl
+built-in CHOLMOD path (or [`BandedSolver`](@ref) when the `default_solver`
+preference says so) and needs no extra packages. With LinearSolve.jl
 loaded, any of its algorithms works — `solve!(model; solver = KrylovJL_CG())`
 — and the choice is remembered on the model's cache for subsequent solves.
 """
@@ -136,12 +138,12 @@ function solve!(model::Model{T}; reprocess::Bool=false, solver=nothing) where {T
     cm = cache.constraint
     if cm === nothing
         fc = _ensure_factorization!(cache, solver)
-        uf = _backsolve(fc.solver, fc, F)
+        uf = _backsolve_with(solver, fc, F)
     else
         _refresh_constraint!(cm, model)
         _reduce_K!(cm, cache.K)
         fc = _ensure_factorization!(cache, solver; K = cm.Khat)
-        uf = cm.C * _backsolve(fc.solver, fc, cm.C' * F)
+        uf = cm.C * _backsolve_with(solver, fc, cm.C' * F)
     end
 
     u = zeros(T, part.n_global)
@@ -187,6 +189,7 @@ The chosen solver is remembered on the cache: subsequent `solve!` calls
 reuse it (and its symbolic analysis) without re-passing the keyword.
 =#
 function _factorize(::Nothing, K::SparseMatrixCSC)
+    BANDED_DEFAULT && return _factorize(BandedSolver(), K)
     try
         return FactorizationCache(nothing, cholesky(Symmetric(K)), false)
     catch err
@@ -284,12 +287,38 @@ subsequent solves.
 """
 function _ensure_factorization!(cache::AnalysisCache, solver; K::SparseMatrixCSC = cache.K)
     fc = cache.factorization
-    if fc isa FactorizationCache && (solver === nothing || solver === fc.solver)
-        return _refactorize!(fc.solver, fc, K)
+    if fc isa FactorizationCache
+        solver === nothing && return _refactorize_own!(fc, K)
+        solver === fc.solver && return _refactorize!(solver, fc, K)
     end
     fc = _factorize(solver, K)
     cache.factorization = fc
     return fc
+end
+
+#=
+Calls on a cached factorization whose backend the call does not name: the
+backend is `fc.solver`, which is untyped (any extension may put its own
+there). Asap's own backends are tried first by type (an `isa` chain, so a
+program that uses only them makes no dynamic call: what `juliac --trim`
+needs), then a generic call. CHOLMOD drops out of the chain when the
+`default_solver` preference is "banded", so a trimmed program never reaches it.
+=#
+function _refactorize_own!(fc::FactorizationCache, K::SparseMatrixCSC)
+    s = fc.solver
+    s isa BandedSolver && return _refactorize!(s, fc, K)
+    !BANDED_DEFAULT && s === nothing && return _refactorize!(nothing, fc, K)
+    DYNAMIC_TYPES || _solver_set_error()
+    return _refactorize!(s, fc, K)
+end
+
+function _backsolve_with(solver, fc::FactorizationCache, b::AbstractVecOrMat)
+    solver !== nothing && solver === fc.solver && return _backsolve(solver, fc, b)
+    s = fc.solver
+    s isa BandedSolver && return _backsolve(s, fc, b)
+    !BANDED_DEFAULT && s === nothing && return _backsolve(nothing, fc, b)
+    DYNAMIC_TYPES || _solver_set_error()
+    return _backsolve(s, fc, b)
 end
 
 # raw single-shot factorization (pure path / rrule use — no cache, default
@@ -357,7 +386,7 @@ function _recover_forces!(reactions, isfixed, cache::AnalysisCache{T},
     x2 = el.nodeEnd.position
     Ke = stiffness(el, x1, x2)
     g = element_global_dofs(el)
-    u_el = SVector{12,T}(ntuple(i -> u[g[i]], 12))
+    u_el = SVector{12,T}(ntuple(i -> u[g[i]], Val(12)))
 
     Λ = local_frame(x1, x2, el isa FrameElement ? el.rollangle : zero(T))
     Qg = _rotate12(Λ', SVector{12,T}(cache.q_local[el.index][1]))
@@ -382,7 +411,7 @@ function _recover_forces!(reactions, isfixed, cache::AnalysisCache{T},
         xa, xb = segment_positions(el, s)
         Ks = frame_stiffness(el.sections[s], segment_ends(el, s), xa, xb, el.rollangle)
         slots = segment_slots(el, s)
-        u_s = SVector{12,T}(ntuple(i -> u[g[slots[i]]], 12))
+        u_s = SVector{12,T}(ntuple(i -> u[g[slots[i]]], Val(12)))
         Qg = _rotate12(Λ', SVector{12,T}(cache.q_local[el.index][s]))
 
         f_global = Ks * u_s + Qg

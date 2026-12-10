@@ -88,6 +88,7 @@ include("Analysis/symbolic.jl")
 include("Analysis/assemble.jl")
 include("Results/results.jl")
 include("Analysis/solve.jl")
+include("Analysis/banded.jl")       # BandedSolver: plain-Julia banded LDLᵀ behind the seam
 include("Analysis/functional.jl")
 include("Results/recovery.jl")
 include("Analysis/cases.jl")
@@ -95,7 +96,7 @@ include("Analysis/case_loads.jl")      # pure-path load cases (needs ModelState,
 include("Results/shell_results.jl")    # after cases.jl: shell_envelope takes CaseResults
 export DofPartition, AnalysisCache
 export process!, solve!, assemble_K!, assemble_loads!
-export CachedSolver
+export CachedSolver, BandedSolver
 export LinearResults, displacement, reaction, element_forces, axial_force
 export ElementForceState, LoadTrace, internal_forces, InternalForces
 export shear_y, shear_z, torsion, moment_y, moment_z, local_displacements

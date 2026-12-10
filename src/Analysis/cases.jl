@@ -100,8 +100,8 @@ function solve_cases!(model::Model{T}; cases::Vector{Symbol}=load_cases(model),
         assemble_loads!(cache, model; case=case)
         F[:, j] = cache.P .- cache.Pf
     end
-    UF = cm === nothing ? _backsolve(fc.solver, fc, F[free, :]) :
-         cm.C * _backsolve(fc.solver, fc, cm.C' * F[free, :])
+    UF = cm === nothing ? _backsolve_with(solver, fc, F[free, :]) :
+         cm.C * _backsolve_with(solver, fc, cm.C' * F[free, :])
 
     results = LinearResults{T}[]
     for (j, case) in enumerate(cases)

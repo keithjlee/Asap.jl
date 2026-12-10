@@ -4,7 +4,7 @@ DOF partitioning, the analysis cache, assembly, the in-place solve, and load cas
 
 ```@autodocs
 Modules = [Asap]
-Pages = ["Analysis/dofs.jl", "Analysis/symbolic.jl", "Analysis/assemble.jl", "Analysis/solve.jl", "Analysis/cases.jl"]
+Pages = ["Analysis/dofs.jl", "Analysis/symbolic.jl", "Analysis/assemble.jl", "Analysis/solve.jl", "Analysis/banded.jl", "Analysis/cases.jl"]
 Private = false
 ```
 
@@ -12,4 +12,18 @@ Private = false
 
 ```@docs
 Asap.FactorizationCache
+Asap.BandedLDLt
+```
+
+## Compiled programs (`juliac --trim`)
+
+Two compile-time package preferences, set in a program's `LocalPreferences.toml` (see [Solver backends](@ref)).
+
+```@docs
+Asap.DYNAMIC_TYPES
+Asap.set_dynamic_types!
+Asap.DEFAULT_SOLVER
+Asap.set_default_solver!
+Asap.known_element_types
+Asap.known_section_types
 ```
