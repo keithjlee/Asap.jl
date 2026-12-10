@@ -327,8 +327,19 @@ function _element_group(::Type{E}, model::Model, idxs::Vector{Int},
     ne = Base.length(els)
     Cinc = sparse([1:ne; 1:ne], [i1; i2], [fill(-1.0, ne); fill(1.0, ne)],
         ne, Base.length(model.nodes))
-    quadedge = E <: ShellElement ? reduce(hcat, [collect(el.drilling .== 1.0) for el in els]) : zeros(Bool, 0, ne)
+    quadedge = E <: ShellElement ? _quadedge_mask(els) : zeros(Bool, 0, ne)
     return ElementGroup{E}(els, idxs, slots_all, gdofs_all, nzmaps, i1, i2, inodes, rollangles, endss, Cinc, quadedge)
+end
+
+# per-edge "shares an edge with a quadrilateral" flags (drilling α == 1) of a
+# group of shells, one column per element (filled directly: `reduce(hcat, …)`
+# carries a size-mismatch message that prints vectors, which trim rejects)
+function _quadedge_mask(els::Vector{E}) where {E<:ShellElement}
+    m = Matrix{Bool}(undef, length(first(els).drilling), length(els))
+    for (j, el) in enumerate(els), i in axes(m, 1)
+        m[i, j] = el.drilling[i] == 1.0
+    end
+    return m
 end
 
 # N × nel node-index matrix of a concretely-typed element vector (every

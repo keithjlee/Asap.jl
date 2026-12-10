@@ -58,6 +58,20 @@ known_element_types(::Type{T}) where {T} = (
     TrussElement{T,RigiditySection{T}}, TrussElement{T,Section{T}},
     VariableElement{T})
 
+"""
+    known_load_types(T) -> Tuple
+    known_section_types(T) -> Tuple
+
+Asap's own concrete load and frame-section types for number type `T`
+(closed-set dispatch over `model.loads` and over a `VariableElement`'s
+segment sections, like [`known_element_types`](@ref) for elements; the order
+does not matter here).
+"""
+known_section_types(::Type{T}) where {T} = (RigiditySection{T}, Section{T})
+
+known_load_types(::Type{T}) where {T} = (AreaLoad{T}, DistributedLoad{T}, NodeForce{T},
+    NodeMoment{T}, PointLoad{T}, PointMoment{T}, SelfWeight{T})
+
 # `f(el, args...)` with `el` concretely typed: an `isa` chain over the known
 # types `ts`, then the generic fallback (or, with dynamic elements off, an
 # error). `f` must be a function, not a closure that captures a variable the

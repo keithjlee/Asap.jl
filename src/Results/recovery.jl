@@ -370,16 +370,9 @@ function build_trace(model::Model{T}, el::AbstractElement, Λ::SMatrix{3,3}, L::
     pF = SVector{3,T}[]
     pM = SVector{3,T}[]
 
+    lts = known_load_types(T)
     for load in model.loads
-        load isa ElementLoad || continue
-        load.element === el || continue
-        eff = segment === nothing ? load :
-              _restrict_load(load, segment_fractions(el)[segment],
-            segment_fractions(el)[segment+1], el)
-        eff === nothing && continue
-        λ = factors === nothing ? one(T) : get(factors, load.case, zero(T))
-        iszero(λ) && continue
-        _trace_add!(breaks, dists, pst, pF, pM, eff, Λ, el, segment, λ)
+        _esplit(_trace_load!, load, lts, el, Λ, segment, factors, breaks, dists, pst, pF, pM)
     end
 
     sort!(unique!(breaks))
@@ -443,6 +436,22 @@ function _pw_linear_side(td, wd, t, side::Symbol)
     k = clamp(searchsortedlast(td, t), 1, Base.length(td) - 1)
     td[k+1] == td[k] && return wd[k]
     return wd[k] + (wd[k+1] - wd[k]) * (t - td[k]) / (td[k+1] - td[k])
+end
+
+# one load's share of `el`'s trace (only element loads on `el` contribute),
+# reached with the load concretely typed (closed-set dispatch over loads)
+_trace_load!(load::AbstractLoad, el, Λ, segment, factors, breaks, dists, pst, pF, pM) = nothing
+
+function _trace_load!(load::ElementLoad{T}, el, Λ, segment, factors, breaks, dists, pst, pF, pM) where {T}
+    load.element === el || return nothing
+    eff = segment === nothing ? load :
+          _restrict_load(load, segment_fractions(el)[segment],
+        segment_fractions(el)[segment+1], el)
+    eff === nothing && return nothing
+    λ = factors === nothing ? one(T) : get(factors, load.case, zero(T))
+    iszero(λ) && return nothing
+    _trace_add!(breaks, dists, pst, pF, pM, eff, Λ, el, segment, λ)
+    return nothing
 end
 
 function _trace_add!(breaks, dists, pst, pF, pM, load::DistributedLoad{T}, Λ, el, segment, λ) where {T}
