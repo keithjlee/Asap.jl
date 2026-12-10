@@ -61,7 +61,7 @@ mutable struct VariableElement{T} <: AbstractLineElement{T}
         @assert length(breaks) == length(sections) - 1 "need one interior break per segment boundary"
         @assert issorted(breaks) && first(breaks) > 0 && last(breaks) < 1 "breaks must be strictly increasing in (0, 1)"
         return new{T}(nodeStart, nodeEnd, collect(AbstractSection{T}, sections),
-            Vector{T}(breaks), EndConditions(release; T=T), T(rollangle), id, 0, 0)
+            Vector{T}(breaks), EndConditions(release, T), T(rollangle), id, 0, 0)
     end
 end
 
@@ -160,7 +160,18 @@ function stiffness(el::VariableElement, sections::AbstractVector,
         P = _segment_selector(n, segment_slots(el, s))
         P * Ks * P'
     end
-    return sum(parts)
+    return _sum_segments(parts)
+end
+
+# Σ parts as Base's `sum` adds fewer than 16 terms (a left fold, so the bits are
+# the same), without `sum`'s branch for an empty collection, which a trimmed
+# build cannot compile (a VariableElement always has at least one segment)
+function _sum_segments(parts::AbstractVector)
+    K = parts[1]
+    for s in 2:length(parts)
+        K = K + parts[s]
+    end
+    return K
 end
 
 stiffness(el::VariableElement, x1::AbstractVector{<:Real}, x2::AbstractVector{<:Real}) =

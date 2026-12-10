@@ -23,19 +23,27 @@ function process!(model::Model{T}) where {T}
         n.index = i
     end
     offset = 6 * length(model.nodes)          # internal blocks follow nodal slots
+    ts = known_element_types(T)
     for (i, el) in enumerate(model.elements)
-        el.index = i
-        validate_rigidities(el)
-        if el isa VariableElement
-            el.internal_offset = offset
-            offset += n_internal_dofs(el)
-        end
+        offset += _esplit(_index_element!, el, ts, i, offset)::Int
     end
     _drilling_lumping!(model.elements)        # triangles beside quadrilaterals
     model.cache = build_cache(model)
     cm = model.cache.constraint
     cm === nothing || _refresh_constraint!(cm, model)
     return model
+end
+
+# number an element, check its rigidities, and give a VariableElement its
+# internal DOF block at `offset`; returns the internal DOFs it took
+function _index_element!(el::AbstractElement, i::Int, offset::Int)
+    el.index = i
+    validate_rigidities(el)
+    if el isa VariableElement
+        el.internal_offset = offset
+        return n_internal_dofs(el)
+    end
+    return 0
 end
 
 """
@@ -311,9 +319,7 @@ function _post_process(cache::AnalysisCache{T}, model::Model{T}, u::Vector{T},
     isfixed[cache.partition.fixed] .= true
 
     forces = Vector{Vector{T}}(undef, length(model.elements))
-    for el in model.elements
-        forces[el.index] = _recover_forces!(reactions, isfixed, cache, el, u)
-    end
+    foreach_element(_recover_into!, model.elements, forces, reactions, isfixed, cache, u)
 
     for sp in model.springs
         s = node_dof_start(sp.node)
@@ -326,6 +332,9 @@ function _post_process(cache::AnalysisCache{T}, model::Model{T}, u::Vector{T},
 
     return LinearResults{T}(u, reactions, forces, compliance)
 end
+
+_recover_into!(el::AbstractElement, forces, reactions, isfixed, cache, u) =
+    (forces[el.index] = _recover_forces!(reactions, isfixed, cache, el, u); nothing)
 
 # generic N-node fallback (element types without a local-frame recovery of
 # their own): GLOBAL nodal forces Kₑ·uₑ — 6 per node in `nodes(el)` order.

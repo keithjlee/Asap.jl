@@ -18,8 +18,9 @@ only *topology* changes require re-processing.
 function assemble_K!(cache::AnalysisCache{T}, model::Model{T}) where {T}
     nz = nonzeros(cache.K)
     fill!(nz, zero(T))
+    ts = known_element_types(T)
     for g in cache.groups
-        _assemble_group!(nz, g)               # function barrier: concrete E
+        _gsplit(_assemble_group!, g, ts, nz)  # concrete E (closed-set dispatch)
     end
     @inbounds for (pos, si, i) in cache.spring_entries   # values read FRESH
         nz[pos] += T(model.springs[si].stiffness[i])
@@ -42,7 +43,7 @@ function _refresh_spring_nzvec!(cache::AnalysisCache{T}, model::Model{T}) where 
     return cache.spring_nzvec
 end
 
-function _assemble_group!(nz::Vector{T}, g::ElementGroup{E}) where {T,E}
+function _assemble_group!(g::ElementGroup{E}, nz::Vector{T}) where {T,E}
     @inbounds for (e, el) in enumerate(g.elements)
         Ke = element_stiffness(el)
         slots = g.slots[e]
@@ -60,6 +61,32 @@ function _assemble_group!(nz::Vector{T}, g::ElementGroup{E}) where {T,E}
     end
     return nz
 end
+
+# The rows of an FEFTable, gathered while assemble_loads! meets each tracked
+# element load with load and element concretely typed, so that building the
+# table reads no field of an abstractly typed value. Frames: element, end nodes,
+# roll angle, end conditions and 12 global DOFs per load; quadrilateral (s) and
+# triangular (t) shells: element, 4 or 3 nodes and 24 or 18 global DOFs.
+struct _FEFRows{T}
+    loads::Vector{Any}
+    elem::Vector{Int}
+    i1::Vector{Int}
+    i2::Vector{Int}
+    roll::Vector{T}
+    ends::Vector{Any}
+    dofs::Vector{Int}
+    sloads::Vector{Any}
+    selem::Vector{Int}
+    snodes::Vector{Int}
+    sdofs::Vector{Int}
+    tloads::Vector{Any}
+    telem::Vector{Int}
+    tnodes::Vector{Int}
+    tdofs::Vector{Int}
+end
+
+_FEFRows{T}() where {T} = _FEFRows{T}(Any[], Int[], Int[], Int[], T[], Any[], Int[],
+    Any[], Int[], Int[], Int[], Any[], Int[], Int[], Int[])
 
 """
     assemble_loads!(cache::AnalysisCache, model) -> (cache.P, cache.Pf)
@@ -81,90 +108,115 @@ applied element loads that the pure path re-evaluates per design state.
 """
 function assemble_loads!(cache::AnalysisCache{T}, model::Model{T};
     case::Union{Nothing,Symbol}=nothing) where {T}
+    rows, static = _assemble_loads_rows!(cache, model, case)
+    cache.fef = _build_fef_table(T, rows, length(cache.Pf), static)
+    return cache.P, cache.Pf
+end
+
+# P, Pf and q_local from the model's loads (those of `case`, or all), plus the
+# FEFTable rows of the state-tracked element loads and the static Pf part
+# (VariableElement loads). Each load is reached concretely typed through the
+# closed-set dispatch (`known_load_types`), then its element likewise.
+function _assemble_loads_rows!(cache::AnalysisCache{T}, model::Model{T},
+    case::Union{Nothing,Symbol}) where {T}
     fill!(cache.P, zero(T))
     fill!(cache.Pf, zero(T))
     for qs in cache.q_local, q in qs
         fill!(q, zero(T))
     end
-
     inactive = Set(cache.partition.inactive)
-    tracked = Any[]
-    stracked = Any[]
-    ttracked = Any[]
+    rows = _FEFRows{T}()
     static = zeros(T, length(cache.Pf))
-
+    lts = known_load_types(T)
     for load in model.loads
-        case === nothing || load.case === case || continue
-        if load isa ElementLoad && load.element isa VariableElement
-            before = copy(cache.Pf)
-            _apply_load!(cache, load, inactive)
-            static .+= cache.Pf .- before
-        elseif load isa ElementLoad && load.element isa ShellElement
-            _apply_load!(cache, load, inactive)
-            push!(length(nodes(load.element)) == 3 ? ttracked : stracked, load)
-        else
-            _apply_load!(cache, load, inactive)
-            load isa ElementLoad && push!(tracked, load)
-        end
+        _esplit(_assemble_load!, load, lts, cache, inactive, case, rows, static)
     end
-    cache.fef = _build_fef_table(T, tracked, length(cache.Pf), static, stracked, ttracked)
-    return cache.P, cache.Pf
+    return rows, static
 end
 
-# the plain-data table of state-tracked element loads (FrameElement only)
-function _build_fef_table(::Type{T}, loads::Vector{Any}, n_global::Int, static::Vector{T},
-    sloads::Vector{Any} = Any[], tloads::Vector{Any} = Any[]) where {T}
-    n = length(loads)
-    elem = Vector{Int}(undef, n); i1 = similar(elem); i2 = similar(elem)
-    roll = Vector{T}(undef, n); ends = Vector{Any}(undef, n)
-    I_ = Int[]; J_ = Int[]
-    for (j, load) in enumerate(loads)
-        el = load.element::FrameElement
-        elem[j] = el.index
-        i1[j] = el.nodeStart.index
-        i2[j] = el.nodeEnd.index
-        roll[j] = el.rollangle
-        ends[j] = el.ends
-        g = element_global_dofs(el)
-        for k in 1:12
-            push!(I_, g[k]); push!(J_, 12(j - 1) + k)
-        end
+function _assemble_load!(load::NodeLoad, cache::AnalysisCache{T}, inactive::Set{Int},
+    case::Union{Nothing,Symbol}, rows::_FEFRows{T}, static::Vector{T}) where {T}
+    case === nothing || load.case === case || return nothing
+    _apply_load!(cache, load, inactive)
+    return nothing
+end
+
+function _assemble_load!(load::ElementLoad, cache::AnalysisCache{T}, inactive::Set{Int},
+    case::Union{Nothing,Symbol}, rows::_FEFRows{T}, static::Vector{T}) where {T}
+    case === nothing || load.case === case || return nothing
+    _esplit(_assemble_element_load!, load.element, known_element_types(T), cache, load, rows, static)
+    return nothing
+end
+
+function _assemble_element_load!(el::FrameElement, cache::AnalysisCache{T}, load::ElementLoad{T},
+    rows::_FEFRows{T}, static::Vector{T}) where {T}
+    _apply_element_load!(cache, load, el)
+    _push_row!(rows, load, el)
+end
+
+# VariableElement loads stay out of the state-tracked table: their Pf part is static
+function _assemble_element_load!(el::VariableElement, cache::AnalysisCache{T}, load::ElementLoad{T},
+    rows::_FEFRows{T}, static::Vector{T}) where {T}
+    before = copy(cache.Pf)
+    _apply_element_load!(cache, load, el)
+    static .+= cache.Pf .- before
+    return nothing
+end
+
+function _assemble_element_load!(el::ShellElement, cache::AnalysisCache{T}, load::ElementLoad{T},
+    rows::_FEFRows{T}, static::Vector{T}) where {T}
+    _apply_shell_load!(cache, load, el)
+    _push_row!(rows, load, el)
+end
+
+_assemble_element_load!(el::AbstractElement, cache::AnalysisCache, load::ElementLoad, rows, static) =
+    _element_load_error(el)
+
+@noinline _element_load_error(el) =
+    error("element loads require a FrameElement or VariableElement " *
+          "(a $(nameof(typeof(el))) cannot carry transverse load) — " *
+          "apply NodeForces or subdivide instead")
+
+# every column of the rows, as a tuple (unrolled: each field access is static)
+_columns(r::_FEFRows) = ntuple(i -> getfield(r, i), Val(fieldcount(_FEFRows)))
+
+function Base.append!(a::_FEFRows{T}, b::_FEFRows{T}) where {T}
+    map(append!, _columns(a), _columns(b))
+    return a
+end
+
+function _push_row!(rows::_FEFRows{T}, load::ElementLoad{T}, el::FrameElement) where {T}
+    push!(rows.loads, load)
+    push!(rows.elem, el.index)
+    push!(rows.i1, el.nodeStart.index)
+    push!(rows.i2, el.nodeEnd.index)
+    push!(rows.roll, el.rollangle)
+    push!(rows.ends, el.ends)
+    append!(rows.dofs, element_global_dofs(el))
+    return nothing
+end
+
+function _push_row!(rows::_FEFRows{T}, load::ElementLoad{T}, el::ShellElement{T,N}) where {T,N}
+    loads, elem, nds, dofs = N == 3 ? (rows.tloads, rows.telem, rows.tnodes, rows.tdofs) :
+                                      (rows.sloads, rows.selem, rows.snodes, rows.sdofs)
+    push!(loads, load)
+    push!(elem, el.index)
+    for k in 1:N
+        push!(nds, el.nodes[k].index)
     end
-    scatter = sparse(I_, J_, ones(T, length(I_)), n_global, 12n)
-    ns = length(sloads)
-    selem = Vector{Int}(undef, ns)
-    snodes = Matrix{Int}(undef, 4, ns)
-    SI = Int[]; SJ = Int[]
-    for (j, load) in enumerate(sloads)
-        el = load.element::ShellElement
-        selem[j] = el.index
-        for k in 1:4
-            snodes[k, j] = el.nodes[k].index
-        end
-        g = element_global_dofs(el)
-        for k in 1:24
-            push!(SI, g[k]); push!(SJ, 24(j - 1) + k)
-        end
-    end
-    sscatter = sparse(SI, SJ, ones(T, length(SI)), n_global, 24ns)
-    nt = length(tloads)
-    telem = Vector{Int}(undef, nt)
-    tnodes = Matrix{Int}(undef, 3, nt)
-    TI = Int[]; TJ = Int[]
-    for (j, load) in enumerate(tloads)
-        el = load.element::ShellElement
-        telem[j] = el.index
-        for k in 1:3
-            tnodes[k, j] = el.nodes[k].index
-        end
-        g = element_global_dofs(el)
-        for k in 1:18
-            push!(TI, g[k]); push!(TJ, 18(j - 1) + k)
-        end
-    end
-    tscatter = sparse(TI, TJ, ones(T, length(TI)), n_global, 18nt)
-    return FEFTable{T}(loads, elem, i1, i2, roll, ends, scatter, static, sloads, selem, snodes, sscatter,
-        tloads, telem, tnodes, tscatter)
+    append!(dofs, element_global_dofs(el))
+    return nothing
+end
+
+# the plain-data table of the state-tracked element loads (frames and shells)
+function _build_fef_table(::Type{T}, rows::_FEFRows{T}, n_global::Int, static::Vector{T}) where {T}
+    n, ns, nt = length(rows.loads), length(rows.sloads), length(rows.tloads)
+    scatter = sparse(rows.dofs, collect(1:12n), ones(T, 12n), n_global, 12n)
+    sscatter = sparse(rows.sdofs, collect(1:24ns), ones(T, 24ns), n_global, 24ns)
+    tscatter = sparse(rows.tdofs, collect(1:18nt), ones(T, 18nt), n_global, 18nt)
+    return FEFTable{T}(rows.loads, rows.elem, rows.i1, rows.i2, rows.roll, rows.ends, scatter, static,
+        rows.sloads, rows.selem, reshape(rows.snodes, 4, ns), sscatter,
+        rows.tloads, rows.telem, reshape(rows.tnodes, 3, nt), tscatter)
 end
 
 """
@@ -241,10 +293,7 @@ end
 function _apply_load!(cache::AnalysisCache{T}, load::ElementLoad{T}, inactive) where {T}
     el = load.element
     el isa ShellElement && return _apply_shell_load!(cache, load, el)
-    el isa Union{FrameElement,VariableElement} ||
-        error("element loads require a FrameElement or VariableElement " *
-              "(a $(nameof(typeof(el))) cannot carry transverse load) — " *
-              "apply NodeForces or subdivide instead")
+    el isa Union{FrameElement,VariableElement} || _element_load_error(el)
     _apply_element_load!(cache, load, el)
 end
 
@@ -298,10 +347,9 @@ function _apply_element_load!(cache::AnalysisCache{T}, load::ElementLoad{T},
         xa, xb = segment_positions(el, s)
         Ls = element_length(xa, xb)
         ends_s = segment_ends(el, s)
-        sec = el.sections[s]
-
-        q = fixed_end_forces(subload, sec, ends_s, xa, xb, el.rollangle)
-        q̃ = condense_fef(q, sec, Ls, ends_s)
+        # the segment's section, concretely typed (closed-set dispatch)
+        q̃ = _esplit(_segment_fef, el.sections[s], known_section_types(T),
+            subload, ends_s, xa, xb, el.rollangle, Ls)::SVector{12,T}
 
         cache.q_local[el.index][s] .+= q̃
 
@@ -311,6 +359,13 @@ function _apply_element_load!(cache::AnalysisCache{T}, load::ElementLoad{T},
             cache.Pf[g[slots[i]]] += Qg[i]
         end
     end
+end
+
+# a segment's condensed local fixed-end forces
+function _segment_fef(sec::AbstractSection, subload::ElementLoad, ends_s::EndConditions,
+    xa, xb, rollangle, Ls)
+    q = fixed_end_forces(subload, sec, ends_s, xa, xb, rollangle)
+    return condense_fef(q, sec, Ls, ends_s)
 end
 
 # restrict a whole-member load to segment [ta, tb], re-expressed in

@@ -44,6 +44,7 @@ const CHAR_RELEASES = [:fixedfixed, :fixedfree, :freefixed, :freefree, :joist]
     include("newcore/test_solvers.jl")
     include("newcore/test_fdm.jl")
     include("newcore/test_nnode.jl")
+    include("newcore/test_closed_set.jl")          # closed-set dispatch (after test_nnode: uses _nnode_models)
     include("newcore/test_shell_membrane.jl")
     include("newcore/test_shell_plate.jl")
     include("newcore/test_shell_loads_results.jl")

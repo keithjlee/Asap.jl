@@ -6,6 +6,7 @@ authors = ["Keith JL"]
 [deps]
 CommonSolve = "38540f10-b2f7-11e9-35d8-d573e4eb0ff2"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+Preferences = "21216c6a-2e73-6563-6e65-726566657250"
 SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 
@@ -38,6 +39,7 @@ ForwardDiff = "0.10, 1"
 LinearSolve = "2, 3"
 Mooncake = "0.5"
 LinearAlgebra = "1"
+Preferences = "1"
 SparseArrays = "1"
 StaticArrays = "1.9.18"
 julia = "1.10"

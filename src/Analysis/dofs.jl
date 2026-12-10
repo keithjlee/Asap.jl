@@ -64,6 +64,16 @@ function element_global_dofs(el::VariableElement)
     return g
 end
 
+# mark the global DOFs an element couples stiffness to (its signature's slots)
+function _mark_active!(el::AbstractElement, active::BitVector)
+    sig = dof_signature(el)
+    g = element_global_dofs(el)
+    @inbounds for i in eachindex(g)
+        sig[i] && (active[g[i]] = true)
+    end
+    return nothing
+end
+
 """
     partition_dofs(model) -> DofPartition
 
@@ -72,19 +82,17 @@ accumulated from every element's [`dof_signature`](@ref) and every nodal
 spring's nonzero stiffness entries; internal element DOFs are always
 active. Requires node/element indices to be assigned (done by `process!`).
 """
-function partition_dofs(model::Model)
+function partition_dofs(model::Model{T}) where {T}
     n_nodal = 6 * length(model.nodes)
-    n_internal = sum(n_internal_dofs, model.elements; init=0)
+    ts = known_element_types(T)
+    n_internal = 0
+    for el in model.elements
+        n_internal += _esplit(n_internal_dofs, el, ts)::Int
+    end
     n_global = n_nodal + n_internal
 
     active = falses(n_global)
-    for el in model.elements
-        sig = dof_signature(el)
-        g = element_global_dofs(el)
-        @inbounds for i in eachindex(g)
-            sig[i] && (active[g[i]] = true)
-        end
-    end
+    foreach_element(_mark_active!, model.elements, active)
     active[n_nodal+1:end] .= true      # internal DOFs always active
 
     for sp in model.springs

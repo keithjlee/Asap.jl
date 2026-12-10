@@ -101,21 +101,21 @@ function case_loads(model::Model{T}; cases::AbstractVector{Symbol} = load_cases(
     P = zeros(T, n, nc)
     S = zeros(T, n, nc)
     F0 = zeros(T, n, nc)
-    floads, sloads, tloads = Any[], Any[], Any[]
+    rows = _FEFRows{T}()
     fcase, scase, tcase = Int[], Int[], Int[]
     # snapshot the cache's load state; restored exactly afterwards
     P_, Pf_, fef_ = copy(cache.P), copy(cache.Pf), cache.fef
     q_ = [map(copy, qs) for qs in cache.q_local]
     try
         for (k, c) in enumerate(cases)
-            assemble_loads!(cache, model; case = c)
+            rk, static = _assemble_loads_rows!(cache, model, c)
             P[:, k] = cache.P
-            S[:, k] = cache.fef.static
+            S[:, k] = static
             F0[:, k] = cache.P .- cache.Pf
-            t = cache.fef
-            append!(floads, t.loads); append!(fcase, fill(k, length(t.loads)))
-            append!(sloads, t.sloads); append!(scase, fill(k, length(t.sloads)))
-            append!(tloads, t.tloads); append!(tcase, fill(k, length(t.tloads)))
+            append!(rows, rk)
+            append!(fcase, fill(k, length(rk.loads)))
+            append!(scase, fill(k, length(rk.sloads)))
+            append!(tcase, fill(k, length(rk.tloads)))
         end
     finally
         cache.P .= P_
@@ -125,7 +125,7 @@ function case_loads(model::Model{T}; cases::AbstractVector{Symbol} = load_cases(
             q .= q0
         end
     end
-    fef = _build_fef_table(T, floads, n, zeros(T, n), sloads, tloads)
+    fef = _build_fef_table(T, rows, n, zeros(T, n))
     return CaseLoads{T}(collect(cases), P, S, F0, fef, fcase, scase, tcase,
         _case_scatter(fef.scatter, fcase, 12, n, nc), _case_scatter(fef.sscatter, scase, 24, n, nc),
         _case_scatter(fef.tscatter, tcase, 18, n, nc))

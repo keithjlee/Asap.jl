@@ -79,7 +79,7 @@ AND the drilling rotation (a true drilling formulation, not a fictitious
 spring), and the plate stiffens the out-of-plane translation and both
 bending rotations. Every slot is active in any orientation.
 """
-dof_signature(::ShellElement{T,N}) where {T,N} = ntuple(_ -> true, 6 * N)
+dof_signature(::ShellElement{T,N}) where {T,N} = ntuple(_ -> true, Val(6 * N))
 
 """
     stiffness(el::ShellElement{T,4}, x1, x2, x3, x4) -> SMatrix{24,24}
@@ -107,19 +107,25 @@ local_frame(el::ShellElement) = shell_frame(map(n -> n.position, el.nodes)...)[1
 # and is neutral otherwise). All other triangle edges keep α_b = 3/2.
 function _drilling_lumping!(elements)
     quad_edges = Set{NTuple{2,Int}}()
-    for el in elements
-        el isa ShellElement{<:Any,4} || continue
-        for k in 1:4
-            push!(quad_edges, minmax(el.nodes[k].index, el.nodes[mod1(k + 1, 4)].index))
-        end
-    end
-    for el in elements
-        el isa ShellElement{<:Any,3} || continue
-        el.drilling = ntuple(Val(3)) do k
-            minmax(el.nodes[k].index, el.nodes[mod1(k + 1, 3)].index) in quad_edges ? 1.0 : _ANDES_DRILL[k]
-        end
-    end
+    foreach_element(_add_quad_edges!, elements, quad_edges)
+    foreach_element(_set_tri_drilling!, elements, quad_edges)
     return elements
+end
+
+_add_quad_edges!(::AbstractElement, quad_edges) = nothing
+function _add_quad_edges!(el::ShellElement{<:Any,4}, quad_edges)
+    for k in 1:4
+        push!(quad_edges, minmax(el.nodes[k].index, el.nodes[mod1(k + 1, 4)].index))
+    end
+    return nothing
+end
+
+_set_tri_drilling!(::AbstractElement, quad_edges) = nothing
+function _set_tri_drilling!(el::ShellElement{<:Any,3}, quad_edges)
+    el.drilling = ntuple(Val(3)) do k
+        minmax(el.nodes[k].index, el.nodes[mod1(k + 1, 3)].index) in quad_edges ? 1.0 : _ANDES_DRILL[k]
+    end
+    return nothing
 end
 
 """
