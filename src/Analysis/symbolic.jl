@@ -40,7 +40,7 @@ end
     g isa ElementGroup{first(ts)} ? f(g::ElementGroup{first(ts)}, args...) :
     _gsplit(f, g, Base.tail(ts), args...)
 @inline _gsplit(f::F, g::ElementGroup, ::Tuple{}, args::Vararg{Any,N}) where {F,N} =
-    DYNAMIC_ELEMENTS ? f(g, args...) : _closed_set_error()
+    DYNAMIC_TYPES ? f(g, args...) : _closed_set_error()
 
 """
     FEFTable{T}
@@ -176,7 +176,7 @@ function build_cache(model::Model{T}) where {T}
         k = _known_index(el, ts)
         if k > 0
             push!(known_idxs[k], i)
-        elseif DYNAMIC_ELEMENTS
+        elseif DYNAMIC_TYPES
             push!(get!(other, typeof(el), Int[]), i)
         else
             _closed_set_error()
@@ -188,7 +188,7 @@ function build_cache(model::Model{T}) where {T}
     J_ = Int[]
     known_protos = map((E, idxs) -> _group_pattern!(I_, J_, E, model, idxs, g2f), ts, known_idxs)
     other_protos = Tuple{DataType,Vector{Int},Vector{Vector{Int}},Vector{Vector{Int}}}[]
-    if DYNAMIC_ELEMENTS
+    if DYNAMIC_TYPES
         for (E, idxs) in other
             push!(other_protos, (E, idxs, _group_pattern!(I_, J_, E, model, idxs, g2f)...))
         end
@@ -215,7 +215,7 @@ function build_cache(model::Model{T}) where {T}
         isempty(idxs) || push!(groups, _element_group(E, model, idxs, proto[1], proto[2], g2f, nzpos))
         nothing
     end
-    if DYNAMIC_ELEMENTS && !isempty(other_protos)
+    if DYNAMIC_TYPES && !isempty(other_protos)
         for (E, idxs, slots_all, gdofs_all) in other_protos
             push!(groups, _element_group(E, model, idxs, slots_all, gdofs_all, g2f, nzpos))
         end

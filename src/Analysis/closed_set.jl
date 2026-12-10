@@ -1,5 +1,5 @@
 #=
-Closed-set element dispatch for the in-place analysis path.
+Closed-set element (and load) dispatch for the in-place analysis path.
 
 `model.elements` is a `Vector{AbstractElement{T}}`, so every per-element call
 on it is a run-time dispatch. Asap's own element types are a small, fixed set:
@@ -9,35 +9,37 @@ tests on concrete types, which the compiler resolves statically) and calls
 stable (faster `process!`, no boxing) and makes the path compilable by
 `juliac --trim` (no dynamic dispatch left on it).
 
-Element types defined outside Asap still work: they reach the generic
-fallback, a normal dynamic call. A trimmed program cannot contain that call,
+Element and load types defined outside Asap still work: they reach the
+generic fallback, a normal dynamic call. A trimmed program cannot contain that call,
 so the fallback is switched off at compile time by the package preference
-`dynamic_elements = false` (set in the app's `LocalPreferences.toml`; see
-`set_dynamic_elements!`). With it off, an element outside the set throws.
+`dynamic_types = false` (set in the app's `LocalPreferences.toml`; see
+`set_dynamic_types!`). With it off, an element or load outside the set throws.
 =#
 
 """
-    DYNAMIC_ELEMENTS::Bool
+    DYNAMIC_TYPES::Bool
 
-Compile-time package preference `dynamic_elements` (default `true`). When
-`true`, element types outside Asap's own set ([`known_element_types`](@ref))
-are analysed through a generic (dynamically dispatched) path. Set it to
+Compile-time package preference `dynamic_types` (default `true`). When
+`true`, element and load types outside Asap's own sets
+([`known_element_types`](@ref)) are analysed through a generic (dynamically
+dispatched) path. Set it to
 `false` only for programs compiled with `juliac --trim`, which cannot contain
-dynamic dispatch: elements outside the set then throw an `ArgumentError`.
-Change it with [`set_dynamic_elements!`](@ref) (takes effect after a restart).
+dynamic dispatch: elements and loads outside the sets then throw an
+`ArgumentError`.
+Change it with [`set_dynamic_types!`](@ref) (takes effect after a restart).
 """
-const DYNAMIC_ELEMENTS = @load_preference("dynamic_elements", true)::Bool
+const DYNAMIC_TYPES = @load_preference("dynamic_types", true)::Bool
 
 """
-    set_dynamic_elements!(on::Bool)
+    set_dynamic_types!(on::Bool)
 
-Write the `dynamic_elements` preference to the active project's
-`LocalPreferences.toml` (see [`DYNAMIC_ELEMENTS`](@ref)). Restart Julia for it
+Write the `dynamic_types` preference to the active project's
+`LocalPreferences.toml` (see [`DYNAMIC_TYPES`](@ref)). Restart Julia for it
 to take effect. `false` is meant for `juliac --trim` builds only.
 """
-function set_dynamic_elements!(on::Bool)
-    @set_preferences!("dynamic_elements" => on)
-    @info "Asap: dynamic_elements = $on; restart Julia for it to take effect"
+function set_dynamic_types!(on::Bool)
+    @set_preferences!("dynamic_types" => on)
+    @info "Asap: dynamic_types = $on; restart Julia for it to take effect"
     return on
 end
 
@@ -63,7 +65,7 @@ known_element_types(::Type{T}) where {T} = (
 @inline _esplit(f::F, el, ts::Tuple, args::Vararg{Any,N}) where {F,N} =
     el isa first(ts) ? f(el::first(ts), args...) : _esplit(f, el, Base.tail(ts), args...)
 @inline _esplit(f::F, el, ::Tuple{}, args::Vararg{Any,N}) where {F,N} =
-    DYNAMIC_ELEMENTS ? f(el, args...) : _closed_set_error()
+    DYNAMIC_TYPES ? f(el, args...) : _closed_set_error()
 
 # 1-based position of el's type in ts, or 0 when it is not one of them
 @inline _known_index(el, ts::Tuple, k::Int = 1) =
@@ -73,8 +75,8 @@ known_element_types(::Type{T}) where {T} = (
 # (no type name in the message: naming an abstractly typed value is a dynamic
 # call, which is what a trimmed build cannot make)
 @noinline _closed_set_error() = throw(ArgumentError(
-    "an element is not one of Asap's own element types, and this build " *
-    "has the dynamic_elements preference off (a trimmed program cannot analyse other types)"))
+    "an element or load is not one of Asap's own types, and this build " *
+    "has the dynamic_types preference off (a trimmed program cannot analyse other types)"))
 
 """
     foreach_element(f, elements, args...)

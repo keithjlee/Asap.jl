@@ -7,7 +7,7 @@
     ks = Asap.known_element_types(Float64)
     @test all(isconcretetype, ks)
     @test issorted(collect(string.(ks)))
-    @test Asap.DYNAMIC_ELEMENTS === true            # default: other element types still work
+    @test Asap.DYNAMIC_TYPES === true            # default: other element types still work
 
     group_types(m) = [eltype(g.elements) for g in m.cache.groups]
     sorted_by_name(ts) = ts == sort(ts; by=string)
