@@ -141,31 +141,43 @@ function local_stiffness(section::AbstractSection, L::Real, ends::EndConditions)
     py2 = fixity_factor(ends.e2.ky, eiy, L)
     By = bending_block(eiy, L, py1, py2; flip=true)
 
-    # compose by embedding each action block through constant selector
-    # matrices — a pure (mutation-free) expression, so the identical kernel
-    # is differentiable by Zygote and fast on the in-place path
+    # place each action block at its local DOF slots: the entries of the selector
+    # embedding `S * B * Sᵀ`, without forming it (see `_embed12`)
     pair = SMatrix{2,2}(1, -1, -1, 1)
-    return _SEL_AXIAL * (ka * pair) * _SEL_AXIAL' +
-           _SEL_TORSION * (kt * pair) * _SEL_TORSION' +
-           _SEL_BEND_Z * Bz * _SEL_BEND_Z' +
-           _SEL_BEND_Y * By * _SEL_BEND_Y'
+    return _embed12(Val(((1, 7), (4, 10), (2, 6, 8, 12), (3, 5, 9, 11))),
+        (ka * pair, kt * pair, Bz, By))
 end
 
-# constant selector (embedding) matrices: column j has a 1 at the local DOF
-# slot the block's j-th entry maps to
-function _selector(idx::NTuple{N,Int}) where {N}
-    return SMatrix{12,N,Float64}(ntuple(k -> begin
-            i = (k - 1) % 12 + 1
-            j = (k - 1) ÷ 12 + 1
-            idx[j] == i ? 1.0 : 0.0
-        end, 12N))
+# _embed12(Val(slots), blocks) -> SMatrix{12,12}
+#
+# The 12×12 matrix holding each square block `blocks[b]` at the local DOF slots
+# `slots[b]` (entry `(p, q)` of the block at `(slots[b][p], slots[b][q])`) and
+# zero elsewhere: the sum of the selector embeddings `S_b * blocks[b] * S_bᵀ`, where
+# column `p` of `S_b` is the unit vector of slot `slots[b][p]`, with the same values
+# and element type (promoted with `Float64`, as the `Float64` selectors promote it).
+#
+# Each entry of such an embedding is one product with `1.0` plus exact zeros, so
+# placing the entries gives the same numbers (up to the sign of a zero) without
+# the 12×12 products. Those cost far more arithmetic than the placement, and
+# StaticArrays forms a 12×12 product in an `MMatrix` through pointer stores, which a
+# WebAssembly build (WasmCodegen) performs one byte at a time. The slots of
+# different blocks must be disjoint. Pure (no mutation): AD-transparent.
+@generated function _embed12(::Val{slots}, blocks::Tuple) where {slots}
+    entries = Any[:z for _ in 1:12, _ in 1:12]
+    for (b, idx) in enumerate(slots), (q, j) in enumerate(idx), (p, i) in enumerate(idx)
+        entries[i, j] = :(convert(T, blocks[$b][$p, $q]))
+    end
+    return quote
+        # promoted in the function body, not the generator: a generator does not
+        # see promotion rules defined after Asap (ForwardDiff's Dual)
+        T = promote_type(Float64, map(eltype, blocks)...)
+        # the zeros as a product, as the selector products made them: constant
+        # zeros become integer stores (`store i64 0`) whose type Enzyme's reverse
+        # mode cannot deduce (EnzymeNoTypeError)
+        @inbounds z = zero(T) * convert(T, blocks[1][1, 1])
+        @inbounds SMatrix{12,12,T,144}(tuple($(entries...)))
+    end
 end
-
-const _SEL_AXIAL = _selector((1, 7))
-const _SEL_TORSION = _selector((4, 10))
-const _SEL_BEND_Z = _selector((2, 6, 8, 12))    # x–y plane: (v, θz) pairs
-const _SEL_BEND_Y = _selector((3, 5, 9, 11))    # x–z plane: (v, θy) pairs
-const _SEL_TRANSLATIONS = _selector((1, 2, 3, 7, 8, 9))
 
 """
     truss_stiffness(section, x1, x2) -> SMatrix{6,6}

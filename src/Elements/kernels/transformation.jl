@@ -76,26 +76,53 @@ Rotate an element stiffness matrix from local to global coordinates:
 `K = Rᵀ k R` where `R = blockdiag(Λ, Λ, Λ, Λ)`.
 
 Computed blockwise over the sixteen 3×3 sub-blocks (`K[a,b] = Λᵀ k[a,b] Λ`)
-— algebraically identical to the dense triple product but cheaper, and pure
-SMatrix arithmetic so it is stack-allocated and AD-transparent.
+— the same numbers as the dense triple product (bit for bit, `Float64` and
+ForwardDiff duals) at a quarter of the arithmetic; pure, stack-allocated and
+AD-transparent.
 """
-function transform_to_global(k::SMatrix{12,12}, Λ::SMatrix{3,3})
-    # R = blockdiag(Λ, Λ, Λ, Λ), assembled through constant selectors so the
-    # whole transform is one pure static-matrix expression (AD-transparent)
-    R = _BLK1 * Λ * _BLK1' + _BLK2 * Λ * _BLK2' + _BLK3 * Λ * _BLK3' + _BLK4 * Λ * _BLK4'
-    return R' * k * R
+@generated function transform_to_global(k::SMatrix{12,12}, Λ::SMatrix{3,3})
+    # (Rᵀ k) R block by block (K[a,b] = Λᵀ k[a,b] Λ), each entry the chain over
+    # its three nonzero terms, in the order the dense product accumulates them
+    # (its other terms are exact zeros): the same numbers at a quarter of the
+    # arithmetic, and no 12×12 product, which StaticArrays forms in an `MMatrix`
+    # through pointer stores (one byte at a time in a WebAssembly build).
+    # IEEE floats: the dense product's loop fuses every step where the hardware
+    # has FMA, so the chain is written with `fma` there (`_fmac`); left to
+    # `muladd`, LLVM's vectorizer regroups straight-line code and fuses some
+    # steps the other way. Other numbers (ForwardDiff duals) keep `muladd`, and an
+    # entry whose first nonzero term is not its first starts as the dense product
+    # does, `muladd(x, y, ±0)`, which ForwardDiff rounds differently from `x * y`
+    # in the partials.
+    ieee = eltype(k) <: Base.IEEEFloat && eltype(Λ) <: Base.IEEEFloat
+    f = ieee ? :_fmac : :muladd
+    P = Expr(:block)
+    for j in 1:12, i in 1:12    # P = Rᵀ k: P[i,j] = Σₚ Λ[p,i′] k[3a+p, j]
+        a, i′ = divrem(i - 1, 3)
+        first = a == 0 || ieee ? :(Λp[1, $(i′ + 1)] * k[$(3a + 1), $j]) : :(muladd(Λp[1, $(i′ + 1)], k[$(3a + 1), $j], z))
+        push!(P.args, :($(Symbol(:p_, i, :_, j)) = $f(Λp[3, $(i′ + 1)], k[$(3a + 3), $j],
+            $f(Λp[2, $(i′ + 1)], k[$(3a + 2), $j], $first))))
+    end
+    K = Any[]
+    for j in 1:12, i in 1:12    # K = P R: K[i,j] = Σᵣ P[i, 3b+r] Λ[r,j′]
+        b, j′ = divrem(j - 1, 3)
+        p(r) = Symbol(:p_, i, :_, 3b + r)
+        first = b == 0 || ieee ? :($(p(1)) * Λp[1, $(j′ + 1)]) : :(muladd($(p(1)), Λp[1, $(j′ + 1)], z))
+        push!(K, :($f($(p(3)), Λp[3, $(j′ + 1)], $f($(p(2)), Λp[2, $(j′ + 1)], $first))))
+    end
+    return quote
+        # Λ in the element type the Float64 block selectors gave R (exact)
+        Λp = SMatrix{3,3,promote_type(Float64, eltype(Λ))}(Λ)
+        z = zero(promote_type(eltype(Λp), eltype(k)))
+        @inbounds begin
+            $P
+            SMatrix{12,12}(tuple($(K...)))
+        end
+    end
 end
 
-# constant 12×3 block selectors for the four node-DOF 3-blocks
-function _block_selector(b::Int)
-    return SMatrix{12,3,Float64}(ntuple(k -> begin
-            i = (k - 1) % 12 + 1
-            j = (k - 1) ÷ 12 + 1
-            i == 3 * (b - 1) + j ? 1.0 : 0.0
-        end, 36))
-end
-
-const _BLK1 = _block_selector(1)
-const _BLK2 = _block_selector(2)
-const _BLK3 = _block_selector(3)
-const _BLK4 = _block_selector(4)
+# x * y + z fused where the hardware has FMA (as LLVM fuses the dense product's
+# `muladd` loop there), else `muladd` (unfused in a WebAssembly build, as the
+# dense product was there): the same test Base's `fma` makes
+@inline _fmac(x::T, y::T, z::T) where {T<:Base.IEEEFloat} =
+    Core.Intrinsics.have_fma(T) ? fma(x, y, z) : muladd(x, y, z)
+@inline _fmac(x::Real, y::Real, z::Real) = _fmac(promote(x, y, z)...)

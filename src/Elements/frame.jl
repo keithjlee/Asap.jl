@@ -166,11 +166,11 @@ kernel; assembly consults [`dof_signature`](@ref) so the zero rotational
 rows are never scattered into the global matrix.
 """
 stiffness(el::TrussElement, x1::AbstractVector{<:Real}, x2::AbstractVector{<:Real}) =
-    _SEL_TRANSLATIONS * truss_stiffness(el.section, x1, x2) * _SEL_TRANSLATIONS'
+    _embed12(Val(((1, 2, 3, 7, 8, 9),)), (truss_stiffness(el.section, x1, x2),))
 
 stiffness(el::TrussElement, section::AbstractSection,
     x1::AbstractVector{<:Real}, x2::AbstractVector{<:Real}) =
-    _SEL_TRANSLATIONS * truss_stiffness(section, x1, x2) * _SEL_TRANSLATIONS'
+    _embed12(Val(((1, 2, 3, 7, 8, 9),)), (truss_stiffness(section, x1, x2),))
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Shared element utilities
