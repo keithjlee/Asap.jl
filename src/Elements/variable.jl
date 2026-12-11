@@ -126,14 +126,20 @@ active; outer rotation blocks follow the same blockwise logic as
 either outer torsional spring is zero); interior joint blocks are fully
 active (rigidly connected on both sides).
 """
-function dof_signature(el::VariableElement)
+dof_signature(el::VariableElement) =
+    (_outer_signature(el)..., ntuple(_ -> true, n_internal_dofs(el))...)
+
+# the 12 outer (nodal) slots of the signature; the interior joint slots after
+# them are always active. The full signature's length is known only at run
+# time, so the in-place path (`_mark_active!`, `_active_slots`) works from this
+# fixed-size part instead of splatting it (no `Vararg` tuple: WebAssembly builds)
+function _outer_signature(el::VariableElement)
     e1, e2 = el.ends.e1, el.ends.e2
     torsion = !(iszero(e1.kt) || iszero(e2.kt))
     rot1 = torsion || !iszero(e1.ky) || !iszero(e1.kz)
     rot2 = torsion || !iszero(e2.ky) || !iszero(e2.kz)
-    outer = (true, true, true, rot1, rot1, rot1,
+    return (true, true, true, rot1, rot1, rot1,
         true, true, true, rot2, rot2, rot2)
-    return (outer..., ntuple(_ -> true, n_internal_dofs(el))...)
 end
 
 """

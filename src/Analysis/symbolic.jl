@@ -153,6 +153,8 @@ end
 
 # active slots of an element (positions 1:12 where the signature is true)
 _active_slots(el::AbstractElement) = findall(collect(dof_signature(el)))
+_active_slots(el::VariableElement) =
+    vcat(findall(collect(_outer_signature(el))), 13:12+n_internal_dofs(el))
 
 """
     build_cache(model) -> AnalysisCache

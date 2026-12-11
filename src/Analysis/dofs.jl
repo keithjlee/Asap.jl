@@ -74,6 +74,16 @@ function _mark_active!(el::AbstractElement, active::BitVector)
     return nothing
 end
 
+# interior joint DOFs (slots after the 12 outer ones) are always active
+function _mark_active!(el::VariableElement, active::BitVector)
+    sig = _outer_signature(el)
+    g = element_global_dofs(el)
+    @inbounds for i in eachindex(g)
+        (i > 12 || sig[i]) && (active[g[i]] = true)
+    end
+    return nothing
+end
+
 """
     partition_dofs(model) -> DofPartition
 
