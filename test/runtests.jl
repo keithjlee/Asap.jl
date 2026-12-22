@@ -40,6 +40,7 @@ const CHAR_RELEASES = [:fixedfixed, :fixedfree, :freefixed, :freefree, :joist]
     end
     include("newcore/test_recovery.jl")
     include("newcore/test_cases.jl")
+    include("newcore/test_support_loads.jl")         # nodal loads applied at a support enter its reaction
     include("newcore/test_generation.jl")
     include("newcore/test_solvers.jl")
     include("newcore/test_fdm.jl")

@@ -46,7 +46,9 @@ end
     reaction(res::LinearResults, node) -> SVector{6}
 
 Support reactions `(Fx, Fy, Fz, Mx, My, Mz)` at the node in global
-coordinates. Zero at unsupported nodes.
+coordinates: the forces the support exerts on the structure. They balance
+every applied load, including one applied directly at the support. Zero at
+unsupported nodes.
 """
 function reaction(res::LinearResults{T}, node::Node) where {T}
     s = node_dof_start(node)
