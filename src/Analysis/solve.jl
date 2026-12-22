@@ -309,7 +309,9 @@ full-space stiffness matrix is ever formed. For each element:
 `f_global = Kₑ·u_el + Q_global`; the local end-force vector is its
 blockwise rotation into element coordinates, and its fixed-DOF entries
 accumulate into the reactions. Spring reactions (−k·u) accumulate at
-supported spring DOFs.
+supported spring DOFs. A nodal load applied AT a fixed DOF goes straight
+into the support: it is subtracted (`cache.P`, the loads of the case being
+recovered), so the reactions balance every applied load.
 """
 function _post_process(cache::AnalysisCache{T}, model::Model{T}, u::Vector{T},
     compliance::T) where {T}
@@ -328,6 +330,11 @@ function _post_process(cache::AnalysisCache{T}, model::Model{T}, u::Vector{T},
                 reactions[s+i] -= sp.stiffness[i] * u[s+i]
             end
         end
+    end
+
+    # nodal loads on supported DOFs: no element carries them (R = f − P)
+    @inbounds for g in cache.partition.fixed
+        reactions[g] -= cache.P[g]
     end
 
     return LinearResults{T}(u, reactions, forces, compliance)

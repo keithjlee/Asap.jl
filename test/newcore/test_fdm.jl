@@ -32,6 +32,24 @@ solves), translations, and hand-calculated equilibria.
         @test ra[3] + rb[3] ≈ -1.0 rtol = 1e-10
     end
 
+    @testset "a load applied at an anchor goes into its reaction" begin
+        a = N.FDMnode([0.0, 0.0, 0.0], false)
+        m = N.FDMnode([1.0, 0.0, 0.0], true, :mid)
+        b = N.FDMnode([2.0, 0.0, 0.0], Bool[true, false, false])     # slides in x
+        els = [N.FDMelement(a, m, 1.0), N.FDMelement(m, b, 1.0)]
+        mid = N.FDMload(m, [0.0, 0.0, -1.0])
+        n0 = N.Network([a, m, b], els, [mid]); N.solve!(n0)
+        ra0, rb0 = N.reaction(n0.results, a), N.reaction(n0.results, b)
+        nw = N.Network([a, m, b], els, [mid, N.FDMload(a, [2.0, -3.0, -4.0]), N.FDMload(b, [0.0, 0.0, -5.0])])
+        N.solve!(nw)
+        ra, rb = N.reaction(nw.results, a), N.reaction(nw.results, b)
+        @test ra - ra0 ≈ [2.0, -3.0, -4.0] atol = 1e-12
+        @test rb - rb0 ≈ [0.0, 0.0, -5.0] atol = 1e-12
+        @test rb[1] == 0.0                                            # free axis: no reaction
+        @test (ra + rb)[3] ≈ -1.0 - 4.0 - 5.0 rtol = 1e-12            # the anchors take every load
+        @test nw.results.forces ≈ n0.results.forces rtol = 1e-12
+    end
+
     @testset "per-axis fixity: plan prescribed, height free" begin
         # same chain, but the middle node is FIXED in x and y at (0.7, 0.3)
         # and free only in z. Separable equilibrium in z alone: z = -1/2·... 
